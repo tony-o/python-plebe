@@ -4,7 +4,7 @@ plebe lets one Python process import several versions of the same library at the
 
 Why on earth would I need this? Well, grasshopper, you may need to migrate libraries slowly. Or, test things side by side, or maybe you need one library that has dependencies that conflict with another.  Many reasons, one library to rule them all. 
 
-Ie. you need `graphene` 2.x and 3.x in one program. Graphene 2 needs `graphql-core` 2 and graphene 3 needs `graphql-core` 3, so two versions of `graphql` have to live side by side as well.
+Eg. you need `graphene` 2.x and 3.x in one program. Graphene 2 needs `graphql-core` 2 and graphene 3 needs `graphql-core` 3, so two versions of `graphql` have to live side by side as well.
 
 **Status:** experimental. It has been run against real graphene 2.1.9 and 3.4.3 together in one process on Python 3.12, each using its own `graphql-core`, and the test suite uses small pure-Python libraries built for the tests. See [Limitations](#limitations).
 
@@ -42,7 +42,7 @@ print(schema2.execute("""query SayHello { hello }""").data)
 
 ## The basics
 
-`plebe` creates a folder called `.plebe` that it will place differing versions of the same libraries in. You can do this manually with `plebe graphene=3`, or the pip command `` 
+`plebe` creates a folder called `.plebe` that it will place differing versions of the same libraries in. You can do this manually with `plebe graphene=3`.
 
 You can look at the .plebe in the root of this repository as an example:
 
