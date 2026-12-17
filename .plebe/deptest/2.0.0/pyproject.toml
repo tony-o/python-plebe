@@ -1,0 +1,11 @@
+[project]
+name = 'deptest'
+version = '2.0.0'
+authors = [
+  { name='tonyo' },
+]
+description = 'Test library for plebe'
+requires-python = '>=3.9'
+dependencies = [
+  "depdeptest>=2.0.0,<3.0"
+]

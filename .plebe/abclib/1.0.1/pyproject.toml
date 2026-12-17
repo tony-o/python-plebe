@@ -1,0 +1,8 @@
+[project]
+name = 'abclib'
+version = '1.0.1'
+authors = [
+  { name='tonyo' },
+]
+description = 'Test library for plebe'
+requires-python = '>=3.9'
