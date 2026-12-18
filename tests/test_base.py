@@ -1,4 +1,3 @@
-
 def test_base():
     import plebe
     from abclib import vers
@@ -7,8 +6,8 @@ def test_base():
     try:
         import abclib__3_0
     except Exception as e:
-        print(f'failed to load abclib 3.0')
+        print(f"failed to load abclib 3.0")
 
-    assert '1.0.1' == vers()
-    assert '1.0.1' == abclib.vers()
-    assert '1.0.0' == abclib__1_0_0.vers()
+    assert "1.0.1" == vers()
+    assert "1.0.1" == abclib.vers()
+    assert "1.0.0" == abclib__1_0_0.vers()

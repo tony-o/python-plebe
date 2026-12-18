@@ -1,15 +1,3 @@
-"""Tests for the plebe command: installing a package and its dependency tree.
-
-No network: each test builds a few small wheels in a temp directory and points pip at
-them with `-- --no-index --find-links <dir>`.
-
-The wheels mimic the real graphene situation in miniature:
-    graphql-core 2.0.0 / 3.0.0   imported as `graphql` (distribution name != import name)
-    grapheney 2.0.0, 2.1.0       needs graphql-core >=2,<3
-    grapheney 3.0.0              needs graphql-core >=3,<4
-    tinymod 1.0.0                a single-file module
-"""
-
 import os
 import subprocess
 import sys
@@ -23,7 +11,6 @@ PLEBE_DIR = Path(__file__).resolve().parent.parent
 
 
 def make_wheel(into, dist, version, files, requires=()):
-    """Write a minimal valid pure-Python wheel."""
     base = f"{dist.replace('-', '_')}-{version}"
     info = f"{base}.dist-info"
     metadata = f"Metadata-Version: 2.1\nName: {dist}\nVersion: {version}\n"
@@ -72,7 +59,6 @@ def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
 
 
 def make_sdist(into, dist, version, source):
-    """A source distribution that builds with no network and no setuptools."""
     import io
     import tarfile
 
@@ -178,8 +164,6 @@ class CliTest(unittest.TestCase):
             else []
         )
 
-    # --- which versions get chosen --------------------------------------------------
-
     def test_a_bare_major_means_the_newest_of_that_major(self):
         out = self.ok("install", "grapheney=2", "--dry-run")
         self.assertIn("would install grapheney 2.1.0", out)
@@ -217,8 +201,6 @@ class CliTest(unittest.TestCase):
         self.ok("install", "grapheney=2", "--dry-run")
         self.assertEqual(self.installed(), [])
 
-    # --- what gets written ----------------------------------------------------------
-
     def test_installs_the_package_and_its_whole_dependency_tree(self):
         out = self.ok("install", "grapheney=2")
         self.assertIn("installed grapheney 2.1.0", out)
@@ -233,7 +215,7 @@ class CliTest(unittest.TestCase):
             self.root / ".plebe/grapheney/2.1.0/pyproject.toml"
         ).read_text()
         self.assertIn('"graphql-core==2.0.0"', text)
-        self.assertNotIn("pytest", text)  # an extra, not a dependency
+        self.assertNotIn("pytest", text)
 
     def test_a_second_install_skips_what_is_already_there(self):
         self.ok("install", "grapheney=2")
@@ -241,11 +223,51 @@ class CliTest(unittest.TestCase):
         self.assertIn("already installed grapheney 2.1.0", out)
         self.assertNotIn("\ninstalled", "\n" + out)
 
+    def test_nothing_is_left_beside_an_installed_version(self):
+        self.ok("install", "grapheney=2")
+        for dist in (self.root / ".plebe").iterdir():
+            self.assertEqual(
+                [c.name for c in dist.iterdir()],
+                sorted(
+                    c.name
+                    for c in dist.iterdir()
+                    if not c.name.startswith(".")
+                ),
+            )
+
+    def test_building_happens_outside_plebe_so_a_crash_cannot_leave_junk(self):
+        r = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import os, plebe.cli as c, tempfile\n"
+                "from pathlib import Path\n"
+                "def under(p, root):\n"
+                "    p, root = str(Path(p).resolve()), str(Path(root).resolve())\n"
+                "    return os.path.commonpath([p, root]) == root\n"
+                "seen = []\n"
+                "def fake_pip(*args):\n"
+                "    seen.append(args[args.index('--target') + 1] if '--target' in args else None)\n"
+                "    raise c.Error('stop')\n"
+                "c.pip = fake_pip\n"
+                "item = {'metadata': {'name': 'x', 'version': '1'}, 'source': False}\n"
+                "try:\n"
+                "    c.install_one(item, {}, [])\n"
+                "except c.Error:\n"
+                "    pass\n"
+                "print(under(seen[0], '.plebe'), under(seen[0], tempfile.gettempdir()))\n",
+            ],
+            cwd=self.root,
+            env=dict(os.environ, PYTHONPATH=str(PLEBE_DIR)),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip(), "False True")
+
     def test_no_scripts_directory_is_left_behind(self):
         self.ok("install", "tinymod")
         self.assertFalse((self.root / ".plebe/tinymod/1.0.0/bin").exists())
-
-    # --- the result is usable, with both versions side by side ----------------------
 
     def test_two_majors_coexist_each_with_its_own_dependency(self):
         self.ok("install", "grapheney=2")
@@ -264,7 +286,6 @@ class CliTest(unittest.TestCase):
             import grapheney__2, grapheney__3
             print(grapheney__2.vers(), grapheney__2.gver(), grapheney__3.vers(), grapheney__3.gver())
         """)
-        # the dependency is imported as `graphql` but installed as `graphql-core`
         self.assertEqual(out, "2.1.0 2.0.0 3.0.0 3.0.0")
 
     def test_a_single_file_module_can_be_imported(self):
@@ -294,8 +315,6 @@ class CliTest(unittest.TestCase):
         )
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.strip(), "3.0.0 3.0.0")
-
-    # --- refusals --------------------------------------------------------------------
 
     def test_a_package_with_compiled_modules_is_refused_and_nothing_is_left_behind(
         self,
@@ -333,7 +352,7 @@ class CliTest(unittest.TestCase):
         )
         out = self.ok("install", "needssrc")
         self.assertIn("building srcmod 1.0.0 from source", out)
-        self.assertNotIn("building needssrc", out)  # it has a wheel
+        self.assertNotIn("building needssrc", out)
         self.assertEqual(self.installed(), ["needssrc/1.0.0", "srcmod/1.0.0"])
         self.assertTrue(
             (self.root / ".plebe/srcmod/1.0.0/srcmod.py").is_file()
@@ -393,6 +412,29 @@ class CliTest(unittest.TestCase):
         make_sdist(self.wheels, "oldnew", "2.0.0", "")
         out = self.ok("install", "oldnew==2.0.0")
         self.assertIn("building oldnew 2.0.0 from source", out)
+
+    def test_an_existing_install_with_different_pins_is_called_out(self):
+        make_wheel(
+            self.wheels, "foof", "1.0.0", {"foof.py": ""}, requires=["barf"]
+        )
+        for v in ("1.2.0", "1.3.0"):
+            make_wheel(self.wheels, "barf", v, {"barf.py": ""})
+        self.ok("install", "foof", "barf==1.2.0")
+        r = self.plebe("install", "foof", "barf==1.3.0")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("already installed foof 1.0.0", r.stdout)
+        self.assertIn("barf==1.2.0", r.stderr)
+        self.assertIn("barf==1.3.0", r.stderr)
+
+    def test_an_existing_install_with_the_same_pins_is_quiet(self):
+        make_wheel(
+            self.wheels, "foof", "1.0.0", {"foof.py": ""}, requires=["barf"]
+        )
+        make_wheel(self.wheels, "barf", "1.2.0", {"barf.py": ""})
+        self.ok("install", "foof")
+        r = self.plebe("install", "foof")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stderr, "")
 
     def test_no_arguments_prints_usage(self):
         r = self.plebe(pip=False)

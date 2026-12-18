@@ -1,12 +1,33 @@
 [project]
 name = 'plebe'
-version = '0.0.1'
+version = '0.1.1'
 authors = [
   { name='tonyo' },
 ]
-description = 'Import library that allows you to import multiple versions of a library'
+description = 'Use two versions of the same library in one Python program, each with its own dependencies. No more dependency hell.'
 readme = 'README.md'
-requires-python = '>=3.9'
+license = 'Artistic-2.0'
+license-files = ['LICENSE']
+keywords = [
+  'multiple versions', 'side by side', 'dependency hell', 'import',
+  'versioning', 'dependencies', 'graphene', 'vendoring',
+]
+classifiers = [
+  'Development Status :: 3 - Alpha',
+  'Intended Audience :: Developers',
+  'Programming Language :: Python :: 3',
+  'Programming Language :: Python :: 3 :: Only',
+  'Programming Language :: Python :: 3.8',
+  'Programming Language :: Python :: 3.9',
+  'Programming Language :: Python :: 3.10',
+  'Programming Language :: Python :: 3.11',
+  'Programming Language :: Python :: 3.12',
+  'Programming Language :: Python :: 3.13',
+  'Programming Language :: Python :: 3.14',
+  'Topic :: Software Development :: Libraries :: Python Modules',
+  'Topic :: System :: Software Distribution',
+]
+requires-python = '>=3.8'
 dependencies = [
   "tomli>=1.1; python_version < '3.11'",
 ]
@@ -21,12 +42,19 @@ testpaths = ["tests"]
 plebe = 'plebe.cli:main'
 
 [project.urls]
-Homepage = 'https://github.com/tony-o/python-llib'
-Issues = 'https://github.com/tony-o/python-llib/issues'
+Homepage = 'https://github.com/tony-o/python-plebe'
+Source = 'https://github.com/tony-o/python-plebe'
+Issues = 'https://github.com/tony-o/python-plebe/issues'
 
 [build-system]
-requires = ["hatchling >= 1.26"]
+requires = ["hatchling >= 1.27"]
 build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.sdist]
+include = [
+  "/plebe", "/tests", "/README.md", "/LICENSE", "/pyproject.toml",
+  "/.plebe/abclib", "/.plebe/deptest", "/.plebe/depdeptest",
+]
 
 [tool.black]
 line-length = 79

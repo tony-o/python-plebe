@@ -8,7 +8,7 @@ Eg. you need `graphene` 2.x and 3.x in one program. Graphene 2 needs `graphql-co
 
 **Status:** experimental. It has been run against real graphene 2.1.9 and 3.4.3 together in one process on Python 3.12, each using its own `graphql-core`, and the test suite uses small pure-Python libraries built for the tests. See [Limitations](#limitations).
 
-Requires Python 3.9 or newer (`tomli` is installed on versions older than 3.11).
+Requires Python 3.8 or newer (`tomli` is installed on versions older than 3.11).
 
 ## Easy example:
 
@@ -39,6 +39,23 @@ schema2 = graphene.Schema(query=Query2)
 print(schema3.execute("""query SayHello { hello }""").data)
 print(schema2.execute("""query SayHello { hello }""").data)
 ```
+
+## A taste
+
+```
+pip install plebe
+
+plebe graphene=2     # graphene 2.x and everything it needs
+plebe graphene=3     # graphene 3.x and everything it needs
+```
+
+```python
+import plebe
+import graphene__2 as graphene2   # uses graphql-core 2
+import graphene__3 as graphene3   # uses graphql-core 3, in the same process
+```
+
+No virtualenv juggling, no subprocesses, no vendored copies to maintain. Each version is imported under its own name, and it gets exactly the dependencies it was installed with.
 
 ## The basics
 
@@ -73,7 +90,7 @@ A few things to know:
 1. `.plebe` is read from the current working directory the first time something is imported. It is not re-read after that, so adding a library later needs a restart.
 2. A version directory is laid out one of two ways. If it holds `__init__.py` directly, the directory is the package and the library directory's name is its import name. Otherwise it is laid out like `site-packages`: packages (`graphql/`) and single-file modules (`six.py`) side by side, plus a `pyproject.toml` listing the dependencies. That second layout is what `plebe install` writes, and it is how a distribution named `graphql-core` can be imported as `graphql`.
 3. Every spelling of a version is the same module object. `abclib`, `abclib__1` and `abclib__1_0_1` all give you one copy, and `abclib__1.sub` is `abclib__1_0_1.sub`. Without that, a package's relative and absolute imports of itself would build two copies of each module.
-4. A bare `import abclib` is served from `.plebe` whenever `abclib` exists there, even if a different version is installed in `site-packages`. `plebe` does this as soon as you import it. You don't need `patch()` for that.
+4. A bare `import abclib` is served from `.plebe` whenever `abclib` exists there, even if a different version is installed in `site-packages`. `plebe` does this as soon as you import it. You don't need `patch()` for that. Two kinds of name are never served this way: a standard-library name (a `.plebe/json/` can't replace `json`; ask for it as `json__9_9_9` if you really want it), and a name `patch()` decided to leave to a normal import (see below).
 
 ## Installing packages
 
@@ -114,12 +131,12 @@ How install works:
 Wheels first, source only when needed:
 
 1. plebe first asks pip to resolve the tree using prebuilt wheels only. If that works, no package's build script runs at all.
-2. If it can't, because some package ships only source (graphene 2's `promise` does), it resolves again allowing source, still preferring wheels, so only the packages that really have no wheel get built. Each one is announced: `building promise 2.3 from source: it has no wheel, so this runs its build script`.
+2. If it can't, because some package ships only source (graphene 2's `promise` does), it resolves again allowing source, still preferring wheels, so only the packages that really have no wheel get built. Each one is announced when it is installed: `building promise 2.3 from source: it has no wheel, so this runs its build script`. The build script has already run once by then, because resolving a source-only package needs its metadata, so a `--dry-run` can run it too.
 3. A newer release that ships only source loses to an older release that has a wheel. `plebe install foo` can therefore give you 1.9 when 2.0 is source-only. Ask for the newer one by name (`plebe install foo==2.0`) and it is built.
 
 Flags:
 
-1. `--dry-run` prints what would be installed and changes nothing.
+1. `--dry-run` prints what would be installed and writes nothing to `.plebe`. It still resolves, and resolving a package that ships only source means pip builds its metadata, which runs that package's build script. Use `--wheels-only` as well if that matters.
 2. `--wheels-only` refuses to build anything. Without it, plebe builds a package from source only when it has no wheel (see above), and tells you each time.
 3. Everything after `--` is passed to pip, for example `-- --index-url https://example/simple` or `-- --no-index --find-links ./wheels`.
 
@@ -167,12 +184,14 @@ import deptest       # whatever your manifest says, e.g. the newest 1.x
 2. PEP 723 inline metadata at the top of the calling script (a `# /// script` block with `dependencies = [...]`).
 3. The nearest `requirements.txt`. Plain requirement lines are read. `-r`, `-e`, URLs and paths are skipped.
 
+A `pyproject.toml` with no `[project]` table (a Poetry 1.x `[tool.poetry.dependencies]`, for instance) is not read. If that is all `patch()` finds, it warns, so "nothing happened" doesn't look like "it worked".
+
 The first one found wins, and they are not merged. The search starts in the calling script's directory and goes up to the working directory (the same directory `.plebe` is read from), and never above it. If the script lives outside the working directory, the working directory's own manifest is used. If there is no manifest at all, `patch()` does nothing.
 
 **What `patch()` does with each requirement:**
 
 1. If `.plebe` has a satisfying version, your imports of that name map to it.
-2. If `.plebe` has nothing but `site-packages` has a version that satisfies the requirement, the import falls through and no warnings or errors raised.
+2. If `.plebe` has nothing but `site-packages` has a version that satisfies the requirement, the import falls through and no warnings or errors raised. plebe's finder also won't answer a bare import of that name from an older copy in `.plebe`, so you get the `site-packages` one.
 3. Otherwise it raises `ModuleNotFoundError`, naming the requirement and what `site-packages` has (or that it isn't installed there). This is on purpose: it should never quietly hand you the wrong version.
 4. With `plebe.patch(noraise=True)`, case 3 becomes a warning and the import falls through. This can cause unexpected behavior, use this option very carefully and wisely.
 
@@ -190,7 +209,7 @@ import graphql       # not declared anywhere in your manifest, this will get gra
 
 **Requirements with environment markers** (like `foo>=1; sys_platform == "win32"`) are not evaluated. They are resolved from `.plebe` if possible. If not, `patch()` emits a warning and falls through without raising, since the marker may mean the requirement doesn't apply on this machine. This means a platform-specific dependency that really doesn't apply here will still produce a warning.
 
-**How it works:** `patch()` replaces `builtins.__import__` for the whole process. Code loaded from `.plebe` keeps its own per-library scoping and doesn't go through that replacement. Everything else, including third-party libraries in `site-packages`, shares your project's map.
+**How it works:** plebe wraps `builtins.__import__` once for the whole process. That happens when `patch()` runs, and also the first time anything is loaded from `.plebe`, because a library's scoping needs it. The wrapper looks at which module is importing: code loaded from `.plebe` gets the versions it was installed with, and everything else, including third-party libraries in `site-packages`, gets your project's map. No library gets its own copy of the builtins, so things like `gettext.install()` and `unittest.mock.patch("builtins.open")` work inside libraries loaded through plebe.
 
 ## Version rules
 
@@ -205,13 +224,13 @@ Some of these are inherent to the approach and some just aren't built yet.
 ### Inherent to the approach
 
 1. **C extensions don't work.** Python derives a compiled module's init symbol from its name, so a module loaded under a versioned alias can't be found. Imports made from C code aren't scoped either. Pure-Python libraries are fine. `plebe install` refuses a package that contains compiled modules.
-2. **Dynamic imports bypass the scoping.** `importlib.import_module("x")` and plugin or entry-point loaders don't go through `__import__`. `patch()` currently only replaces `__import__`, so `importlib.import_module("pk")` returns the newest `pk` even when your manifest asks for 1.x. Wrapping `importlib.import_module` is planned. Strings that name modules in config files will still go around it.
+2. **Dynamic imports bypass the scoping.** `importlib.import_module("x")` and plugin or entry-point loaders don't go through `__import__`. plebe only wraps `__import__`, so `importlib.import_module("pk")` returns the newest `pk` even when your manifest asks for 1.x. Wrapping `importlib.import_module` is planned. Strings that name modules in config files will still go around it.
 3. **Objects from different versions don't mix.** A graphene 2 object isn't an instance of graphene 3's classes. Keep the two sides separate. This is intended.
 4. **Module names change.** A module's `__name__` becomes something like `graphql__3_2_3`. That shows up in tracebacks and reprs, and in `logging.getLogger(__name__)`, so loggers keyed by name get new names. Code that reads its own metadata through `importlib.metadata` or `pkg_resources`, or looks itself up in `sys.modules` by the plain name, won't find a library that only exists in `.plebe`.
 5. **Pickles are tied to the versioned name.** A pickle made in an `plebe` process loads fine in the same process, and in another process that imports `plebe`. It fails with `ModuleNotFoundError` in a process that doesn't use `plebe`, and it won't load against a different version.
 6. **Namespace packages.** Some packages split one top-level name across several distributions (`google.*`, `zope.*`). A versioned alias can only point at one directory, so these are expected to break. This hasn't been tried. The loader only recognizes directories that contain an `__init__.py`, so a namespace package is not loaded at all. Graphene and graphql-core are not namespace packages.
 7. **Duplication.** Every version carries its own copy of its dependency tree, so memory use and import time grow.
-8. **It depends on CPython behavior** for how `__builtins__` and `__import__` are looked up. It is tested on 3.12 only.
+8. **It depends on replacing `builtins.__import__`,** which other tools can also do. plebe wraps whatever `__import__` is current when it installs its wrapper. The suite passes on Python 3.8 to 3.14 on Linux. Windows, macOS and PyPy are untested.
 9. **Tooling gets confused.** Debuggers, IDEs, type checkers and coverage tools don't understand names like `deptest__1_0_0`.
 
 ### Behavior of `patch()`
@@ -219,7 +238,7 @@ Some of these are inherent to the approach and some just aren't built yet.
 1. The process has one map. Calling `patch()` again from a different script replaces the first one.
 2. Anything that imported a dependency before `patch()` ran keeps its old binding, so two versions can end up mixed in one process.
 3. Everything that isn't loaded from `.plebe` shares your project's map, including `site-packages` libraries. They get your pinned versions, which may not be what they need.
-4. Because `__import__` is replaced globally, it adds a small cost to every import and can conflict with other tools that replace `__import__`.
+4. Because `__import__` is wrapped for the whole process, it adds a small cost to every import and can conflict with other tools that replace `__import__` later.
 
 ### Not built yet
 

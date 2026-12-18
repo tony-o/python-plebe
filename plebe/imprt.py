@@ -11,17 +11,28 @@ from plebe import version as lvers
 
 real_import = builtins.__import__
 caller_map = {}
+scopes = {}
 hook_installed = False
 
 
-def scoped_import(deps):
-    def _import(name, globals=None, locals=None, fromlist=(), level=0):
-        top, _, rest = name.partition(".")
-        if level == 0 and top in deps:
-            name = deps[top] + ("." + rest if rest else "")
-        return real_import(name, globals, locals, fromlist, level)
+def hooked_import(name, globals=None, locals=None, fromlist=(), level=0):
+    if level == 0:
+        importer = globals.get("__name__") if globals else None
+        deps = scopes.get(importer.partition(".")[0]) if importer else None
+        if deps is None:
+            deps = caller_map
+        mapped = deps.get(name.partition(".")[0])
+        if mapped:
+            name = mapped + name[len(name.partition(".")[0]) :]
+    return real_import(name, globals, locals, fromlist, level)
 
-    return _import
+
+def install_hook():
+    global hook_installed, real_import
+    if not hook_installed:
+        real_import = builtins.__import__
+        builtins.__import__ = hooked_import
+        hook_installed = True
 
 
 class ScopedLoader(SourceFileLoader):
@@ -30,43 +41,26 @@ class ScopedLoader(SourceFileLoader):
         self.deps = deps
 
     def exec_module(self, module):
-        module.__dict__["__builtins__"] = {
-            **builtins.__dict__,
-            "__import__": scoped_import(self.deps),
-        }
+        scopes[module.__name__.partition(".")[0]] = self.deps
+        install_hook()
         super().exec_module(module)
 
 
 class AliasLoader(Loader):
-    """Makes `name__1` (or the bare `name`) the very same module as `name__1_0_0`.
-
-    Every spelling has to resolve to one module object. If `name__1` were loaded
-    on its own, its relative imports would build a second copy of the package
-    (`name__1.types`) beside the one its absolute imports build
-    (`name__1_0_0.types`), and classes would no longer match their own bases.
-    """
 
     def __init__(self, canonical):
         self.canonical = canonical
 
     def create_module(self, spec):
-        return importlib.import_module(self.canonical)
+        module = importlib.import_module(self.canonical)
+        self.spec = module.__spec__
+        return module
 
     def exec_module(self, module):
-        pass
-
-
-def caller_import(name, globals=None, locals=None, fromlist=(), level=0):
-    if level == 0 and caller_map:
-        top, _, rest = name.partition(".")
-        if top in caller_map:
-            name = caller_map[top] + ("." + rest if rest else "")
-    return real_import(name, globals, locals, fromlist, level)
+        module.__spec__ = self.spec
 
 
 def patch(noraise=False, finder=None, caller=None):
-    global hook_installed
-
     if not finder:
         return
 
@@ -75,13 +69,30 @@ def patch(noraise=False, finder=None, caller=None):
 
     requirements = lreq.find_manifest(script, start)
     if requirements is None:
+        for directory in lreq.search_chain(start):
+            stray = directory.joinpath("pyproject.toml")
+            if stray.is_file():
+                warnings.warn(
+                    f"{stray} has no [project] table, so patch() found no "
+                    "dependencies to apply (Poetry's "
+                    "[tool.poetry.dependencies] is not read)",
+                    stacklevel=3,
+                )
+                break
         return
 
     finder._load()
     mapped = {}
+    passthrough = set()
     for requirement in requirements:
         name, spec, conditional = lreq.parse_requirement(requirement)
         dist = lreq.normalize(name)
+        if lreq.DIRECT.match(requirement):
+            warnings.warn(
+                f"{name} is a direct URL requirement, so patch() cannot check "
+                "its version; it uses whatever is installed",
+                stacklevel=3,
+            )
         picked = finder._pick(finder.vs.get(dist, {}), spec=spec)
         if picked is not None:
             for module in finder.vs[dist][picked]["modules"]:
@@ -93,6 +104,8 @@ def patch(noraise=False, finder=None, caller=None):
         except metadata.PackageNotFoundError:
             pass
         installed = site_version
+        for versions in finder.vs.get(dist, {}).values():
+            passthrough.update(versions["modules"])
         if installed is not None and lvers.contains(spec, installed):
             continue
         message = (
@@ -115,6 +128,5 @@ def patch(noraise=False, finder=None, caller=None):
 
     caller_map.clear()
     caller_map.update(mapped)
-    if not hook_installed:
-        builtins.__import__ = caller_import
-        hook_installed = True
+    finder.passthrough = frozenset(passthrough)
+    install_hook()

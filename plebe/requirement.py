@@ -3,18 +3,24 @@ from pathlib import Path
 
 try:
     import tomllib
-except ModuleNotFoundError:  # Python < 3.11
+except ModuleNotFoundError:
     import tomli as tomllib
 
+
 def normalize(name):
-    """PEP 503: 'Graphql_Core' and 'graphql-core' are the same distribution."""
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
 PEP723 = re.compile(r"(?m)^# /// script$\s((?:^#(?: .*)?$\s)+)^# ///$")
 
 
+DIRECT = re.compile(r"\s*[A-Za-z0-9][A-Za-z0-9._-]*\s*(?:\[[^\]]*\])?\s*@")
+
+
 def parse_requirement(line):
+    if DIRECT.match(line) is not None:
+        name = re.match(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)", line).group(1)
+        return name, "", ";" in line.split("@", 1)[1]
     m = re.match(
         r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*([^;]*)(;|$)",
         line,
@@ -59,10 +65,14 @@ def read_requirements(directory):
     return reqs
 
 
-def find_manifest(script, start):
+def search_chain(start):
     root = Path.cwd().resolve()
     chain = [start, *start.parents]
-    chain = chain[: chain.index(root) + 1] if root in chain else [root]
+    return chain[: chain.index(root) + 1] if root in chain else [root]
+
+
+def find_manifest(script, start):
+    chain = search_chain(start)
     for reader in (read_pyproject, None, read_requirements):
         if reader is None:
             found = read_pep723(script)

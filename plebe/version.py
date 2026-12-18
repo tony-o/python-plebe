@@ -9,6 +9,7 @@ OPS = {
     "!=": lambda a, b: a != b,
 }
 VERSION = re.compile(r"(\d+(?:\.\d+)*)(.*)")
+VERSION_PREFIX = re.compile(r"\d+(\.\d+)*")
 
 
 def parse_version(v):

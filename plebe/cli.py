@@ -22,8 +22,9 @@ SPEC is name=VERSION, a version prefix:
 or anything pip accepts: graphene, 'graphene>=2,<3', graphene==2.1.9
 
 Prebuilt wheels are used wherever they exist. A package with no wheel is built
-from source, which runs its build script, and plebe says so. --wheels-only
-refuses to build anything.
+from source, which runs its build script, and plebe says so. That also happens
+while resolving, so --dry-run can run build scripts too. --wheels-only refuses
+to build anything.
 
 Everything after -- goes to pip, e.g. -- --index-url https://example/simple
 """
@@ -38,7 +39,7 @@ class Error(Exception):
 
 
 class ResolutionError(Error):
-    """pip could not find a set of versions, which is what a missing wheel looks like."""
+    pass
 
 
 def to_requirement(arg):
@@ -60,7 +61,6 @@ def pip(*args):
         text=True,
     )
     if result.returncode != 0:
-        # pip repeats its warnings, so show each line once
         lines = list(dict.fromkeys(result.stderr.strip().splitlines()))
         message = f"pip {args[0]} failed:\n" + "\n".join(lines)
         if RESOLUTION_FAILED.search(result.stderr):
@@ -70,7 +70,6 @@ def pip(*args):
 
 
 def only_binary(binary_only):
-    # when source is allowed, still take an older wheel over a newer source package
     return ["--only-binary=:all:"] if binary_only else ["--prefer-binary"]
 
 
@@ -98,11 +97,6 @@ def resolve_once(requirements, pip_args, binary_only):
 
 
 def resolve(requirements, pip_args, wheels_only=False):
-    """The dependency tree pip would install, preferring wheels.
-
-    Wheels are tried first. Only when that cannot be resolved is source allowed,
-    and each item says whether it has to be built.
-    """
     try:
         return resolve_once(requirements, pip_args, True)
     except ResolutionError as e:
@@ -114,6 +108,18 @@ def resolve(requirements, pip_args, wheels_only=False):
                 f"which runs that package's build script.\n\n{e}"
             ) from None
     return resolve_once(requirements, pip_args, False)
+
+
+def pin_changes(metadata, tree):
+    path = destination(metadata) / "pyproject.toml"
+    try:
+        old = set(
+            lreq.tomllib.loads(path.read_text())["project"]["dependencies"]
+        )
+    except (OSError, KeyError, ValueError):
+        return set(), set()
+    new = set(pins(metadata, tree))
+    return old - new, new - old
 
 
 def destination(metadata):
@@ -139,7 +145,7 @@ def install_one(item, tree, pip_args):
     if dest.exists():
         return False
     dest.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+    with tempfile.TemporaryDirectory() as tmp:
         target = Path(tmp) / "package"
         pip(
             "install",
@@ -167,7 +173,16 @@ def install_one(item, tree, pip_args):
             f"[project]\nname = '{name}'\nversion = '{version}'\n"
             f"dependencies = [\n{lines}]\n"
         )
-        os.replace(target, dest)
+        staging = dest.parent / f".{dest.name}.partial-{os.getpid()}"
+        try:
+            shutil.move(str(target), str(staging))
+            try:
+                os.replace(staging, dest)
+            except OSError:
+                if not dest.exists():
+                    raise
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
     return True
 
 
@@ -204,6 +219,15 @@ def main(argv=None):
                 print(f"would install {label}{note}")
             elif destination(m).exists():
                 print(f"already installed {label}")
+                old, new = pin_changes(m, tree)
+                if old or new:
+                    print(
+                        f"warning: {label} was installed earlier with "
+                        f"{', '.join(sorted(old)) or 'no pins'} but this tree "
+                        f"resolves {', '.join(sorted(new)) or 'nothing'}; "
+                        "keeping the existing install",
+                        file=sys.stderr,
+                    )
             else:
                 if item["source"]:
                     print(

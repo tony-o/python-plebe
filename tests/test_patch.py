@@ -1,13 +1,3 @@
-"""Tests for plebe.patch(): the caller's bare imports resolve through the
-dependencies its own manifest declares.
-
-Each test builds a throwaway project (a `.plebe/` tree, a manifest, a script) in
-a temp dir and runs the script in a subprocess, because plebe installs global
-import hooks and reads `.plebe` from the working directory.
-
-Run from the repo root: python -m unittest discover -s tests -v
-"""
-
 import os
 import subprocess
 import sys
@@ -42,7 +32,6 @@ class Project:
     def site_dist(
         self, name, version, import_source="def vers():\n    return %r\n"
     ):
-        """A distribution installed the normal way (on sys.path, not in .plebe)."""
         site = self.root / "site"
         (site / name).mkdir(parents=True, exist_ok=True)
         (site / name / "__init__.py").write_text(import_source % version)
@@ -75,7 +64,6 @@ class PatchTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.p = Project(Path(self._tmp.name))
-        # deptest uses depdeptest; each deptest major wants its own depdeptest major
         self.p.lib("depdeptest", "1.0.0", 'def vers():\n    return "1.0.0"\n')
         self.p.lib("depdeptest", "2.0.0", 'def vers():\n    return "2.0.0"\n')
         for v, spec in (("1.0.0", ">=1.0.0,<2.0"), ("2.0.0", ">=2.0.0,<3.0")):
@@ -91,8 +79,6 @@ class PatchTest(unittest.TestCase):
     def ok(self, result):
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout.strip()
-
-    # --- manifest formats -------------------------------------------------
 
     def test_pyproject_dependencies_pick_the_matching_version(self):
         self.p.file(
@@ -138,8 +124,6 @@ class PatchTest(unittest.TestCase):
         self.assertEqual(out, "2.0.0")
 
     def test_manifest_is_found_from_the_script_not_the_working_directory(self):
-        # cwd (the project root, where .plebe lives) holds a decoy that wants deptest 2;
-        # the script's own directory holds the real manifest that wants deptest 1
         self.p.file(
             "pyproject.toml",
             "[project]\nname='decoy'\nversion='0'\ndependencies=['deptest>=2,<3']\n",
@@ -157,7 +141,6 @@ class PatchTest(unittest.TestCase):
         self.assertEqual(out, "1.0.0")
 
     def test_manifest_search_walks_up_from_the_script(self):
-        # script is two levels below its manifest; a decoy sits in the working directory
         self.p.file(
             "pyproject.toml",
             "[project]\nname='decoy'\nversion='0'\ndependencies=['deptest>=2,<3']\n",
@@ -175,7 +158,6 @@ class PatchTest(unittest.TestCase):
         self.assertEqual(out, "1.0.0")
 
     def test_manifest_search_stops_at_the_plebe_directory(self):
-        # a manifest above the project (the one holding .plebe) must never be picked up
         self.p.file(
             "pyproject.toml",
             "[project]\nname='stray'\nversion='0'\ndependencies=['deptest>=1,<2']\n",
@@ -210,8 +192,6 @@ class PatchTest(unittest.TestCase):
             )
         )
         self.assertEqual(out, "1.0.0")
-
-    # --- which versions get used -----------------------------------------
 
     def test_undeclared_name_in_plebe_gets_the_latest(self):
         self.p.file(
@@ -256,7 +236,6 @@ class PatchTest(unittest.TestCase):
         self.assertEqual(out, "1.0.0")
 
     def test_libraries_still_use_their_own_dependencies_when_patched(self):
-        # the caller wants deptest 2, but deptest 1 loaded explicitly keeps depdeptest 1
         self.p.file(
             "pyproject.toml",
             "[project]\nname='app'\nversion='0'\ndependencies=['deptest>=2,<3']\n",
@@ -289,8 +268,6 @@ class PatchTest(unittest.TestCase):
             )
         )
         self.assertEqual(out, "fine")
-
-    # --- a declared dependency .plebe can't satisfy ------------------------
 
     def test_missing_everywhere_raises_at_patch_time(self):
         self.p.file(
@@ -406,8 +383,6 @@ class PatchTest(unittest.TestCase):
         )
         self.assertEqual(out, "False")
 
-    # --- specifiers beyond the basic comparisons --------------------------
-
     def test_compatible_release_specifier_end_to_end(self):
         self.p.file(
             "pyproject.toml",
@@ -431,7 +406,6 @@ class PatchTest(unittest.TestCase):
 
 
 class AliasTest(unittest.TestCase):
-    """`pkgx`, `pkgx__1` and `pkgx__1_2_0` are three spellings of one module, not three copies."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -469,12 +443,32 @@ class AliasTest(unittest.TestCase):
         self.assertEqual(out, "True")
 
     def test_relative_and_absolute_imports_inside_a_package_agree(self):
-        # before aliasing, `from . import inner` and `from pkgx.inner import Thing` built two copies of inner
         out = self.run_ok(
             "import plebe, pkgx__1\n"
             "print(pkgx__1.Thing is pkgx__1.rel_inner.Thing)\n"
         )
         self.assertEqual(out, "True")
+
+    def test_an_alias_import_leaves_the_real_module_spec_alone(self):
+        out = self.run_ok(
+            "import plebe, pkgx\n"
+            "print(pkgx.__spec__.name, pkgx.__spec__.origin is not None)\n"
+        )
+        self.assertEqual(out, "pkgx__1_2_0 True")
+
+    def test_bundled_files_are_still_found_through_an_alias(self):
+        out = self.run_ok(
+            "import plebe, pkgx, importlib.resources as r\n"
+            "files = getattr(r, 'files', None)  # 3.9+\n"
+            "print(files(pkgx).joinpath('inner.py').is_file() if files else r.is_resource(pkgx, 'inner.py'))\n"
+        )
+        self.assertEqual(out, "True")
+
+    def test_a_malformed_version_in_a_name_is_just_not_found(self):
+        r = self.p.run("import plebe\nimport pkgx__foo\n")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("ModuleNotFoundError", r.stderr)
+        self.assertNotIn("ValueError", r.stderr)
 
     def test_an_older_version_stays_separate(self):
         out = self.run_ok(
@@ -484,10 +478,184 @@ class AliasTest(unittest.TestCase):
         self.assertEqual(out, "False False")
 
 
+class HardeningTest(unittest.TestCase):
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.p = Project(Path(self._tmp.name))
+
+    def manifest(self, *deps):
+        listed = ", ".join(repr(d) for d in deps)
+        self.p.file(
+            "pyproject.toml",
+            f"[project]\nname='app'\nversion='0'\ndependencies=[{listed}]\n",
+        )
+
+    def run_ok(self, code):
+        r = self.p.run(code)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def test_a_requirement_site_packages_satisfies_is_not_served_from_plebe(
+        self,
+    ):
+        self.p.lib(
+            "sitelib", "2.0.0", 'def vers():\n    return "plebe 2.0.0"\n'
+        )
+        self.p.site_dist("sitelib", "3.2.0")
+        self.manifest("sitelib>=3,<4")
+        out = self.run_ok(
+            "import plebe\nplebe.patch()\nimport sitelib\nprint(sitelib.vers())\n"
+        )
+        self.assertEqual(out, "3.2.0")
+
+    def test_a_noraise_fall_through_is_not_served_from_plebe_either(self):
+        self.p.lib(
+            "sitelib", "1.0.0", 'def vers():\n    return "plebe 1.0.0"\n'
+        )
+        self.p.site_dist("sitelib", "2.1.9")
+        self.manifest("sitelib>=3,<4")
+        out = self.run_ok(
+            "import warnings\nimport plebe\n"
+            "with warnings.catch_warnings():\n"
+            "    warnings.simplefilter('ignore')\n"
+            "    plebe.patch(noraise=True)\n"
+            "import sitelib\nprint(sitelib.vers())\n"
+        )
+        self.assertEqual(out, "2.1.9")
+
+    def test_an_explicit_versioned_import_still_reaches_plebe(self):
+        self.p.lib(
+            "sitelib", "2.0.0", 'def vers():\n    return "plebe 2.0.0"\n'
+        )
+        self.p.site_dist("sitelib", "3.2.0")
+        self.manifest("sitelib>=3,<4")
+        out = self.run_ok(
+            "import plebe\nplebe.patch()\nimport sitelib__2_0_0\nprint(sitelib__2_0_0.vers())\n"
+        )
+        self.assertEqual(out, "plebe 2.0.0")
+
+    def test_a_pyproject_with_no_project_table_is_called_out(self):
+        self.p.file("pyproject.toml", "[tool.poetry]\nname='app'\n")
+        out = self.run_ok(
+            "import warnings\nimport plebe\n"
+            "with warnings.catch_warnings(record=True) as w:\n"
+            "    warnings.simplefilter('always')\n"
+            "    plebe.patch()\n"
+            "print(len(w), 'pyproject.toml' in str(w[0].message))\n"
+        )
+        self.assertEqual(out, "1 True")
+
+    def test_a_stdlib_name_in_plebe_does_not_replace_the_stdlib(self):
+        self.p.lib("colorsys", "9.9.9", "FAKE = True\n")
+        out = self.run_ok(
+            "import plebe, colorsys\nprint(hasattr(colorsys, 'FAKE'), colorsys.__name__)\n"
+        )
+        self.assertEqual(out, "False colorsys")
+
+    def test_a_stdlib_name_can_still_be_asked_for_by_version(self):
+        self.p.lib("colorsys", "9.9.9", "FAKE = True\n")
+        out = self.run_ok(
+            "import plebe, colorsys__9_9_9\nprint(colorsys__9_9_9.FAKE)\n"
+        )
+        self.assertEqual(out, "True")
+
+    def test_directories_that_are_not_versions_are_ignored(self):
+        self.p.lib("foo", "1.0.0", 'def vers():\n    return "1.0.0"\n')
+        for stray in (
+            "foo/tmpabc123",
+            "foo/.1.0.0.partial-9",
+            ".hidden/1.0.0",
+        ):
+            d = self.p.root / ".plebe" / stray
+            d.mkdir(parents=True)
+            (d / "__init__.py").write_text(
+                "raise RuntimeError('loaded a stray')\n"
+            )
+        self.assertEqual(
+            self.run_ok("import plebe, foo\nprint(foo.vers())\n"), "1.0.0"
+        )
+
+    def test_a_direct_url_requirement_warns_instead_of_crashing(self):
+        for v in ("1.0.0", "2.0.0"):
+            self.p.lib("deptest", v, f'def vers():\n    return "{v}"\n')
+        self.manifest(
+            "deptest @ https://example.com/deptest-1.0.0-py3-none-any.whl"
+        )
+        out = self.run_ok(
+            "import warnings\nimport plebe\n"
+            "with warnings.catch_warnings(record=True) as w:\n"
+            "    warnings.simplefilter('always')\n"
+            "    plebe.patch()\n"
+            "import deptest\n"
+            "print(len(w), 'URL' in str(w[0].message), deptest.vers())\n"
+        )
+        self.assertEqual(out, "1 True 2.0.0")
+
+    def test_a_direct_url_dependency_inside_a_library_does_not_crash(self):
+        self.p.lib("tiny", "1.0.0", "x = 1\n")
+        self.p.lib(
+            "user",
+            "1.0.0",
+            "import tiny\n",
+            deps=["tiny @ https://example.com/tiny.whl"],
+        )
+        self.assertEqual(
+            self.run_ok("import plebe, user\nprint('ok')\n"), "ok"
+        )
+
+    def test_importing_plebe_alone_does_not_touch_builtins(self):
+        out = self.run_ok(
+            "import builtins\nbefore = builtins.__import__\n"
+            "import plebe\nprint(builtins.__import__ is before)\n"
+        )
+        self.assertEqual(out, "True")
+
+    def test_loading_a_library_from_plebe_installs_it(self):
+        self.p.lib("blib", "1.0.0", "x = 1\n")
+        out = self.run_ok(
+            "import builtins\nbefore = builtins.__import__\n"
+            "import plebe, blib\nprint(builtins.__import__ is before)\n"
+        )
+        self.assertEqual(out, "False")
+
+    def test_builtins_added_after_a_library_loads_are_visible_to_it(self):
+        self.p.lib("blib", "1.0.0", "def get():\n    return LATE_BUILTIN\n")
+        out = self.run_ok(
+            "import builtins, plebe, blib\nbuiltins.LATE_BUILTIN = 5\nprint(blib.get())\n"
+        )
+        self.assertEqual(out, "5")
+
+    def test_builtins_replaced_after_a_library_loads_are_visible_to_it(self):
+        self.p.lib("blib", "1.0.0", "def opener():\n    return open\n")
+        out = self.run_ok(
+            "import builtins, plebe, blib\n"
+            "marker = object()\nbuiltins.open = marker\n"
+            "print(blib.opener() is marker)\n"
+        )
+        self.assertEqual(out, "True")
+
+    def test_a_missing_builtin_is_still_a_name_error(self):
+        self.p.lib("blib", "1.0.0", "def get():\n    return NOT_A_BUILTIN\n")
+        r = self.p.run("import plebe, blib\nblib.get()\n")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("NameError", r.stderr)
+
+    def test_scoped_imports_still_work_with_live_builtins(self):
+        self.p.lib("depb", "1.0.0", 'def vers():\n    return "1.0.0"\n')
+        self.p.lib("depb", "2.0.0", 'def vers():\n    return "2.0.0"\n')
+        self.p.lib(
+            "usesb",
+            "1.0.0",
+            "import depb\ndef v():\n    return depb.vers()\n",
+            deps=["depb==1.0.0"],
+        )
+        out = self.run_ok("import plebe, usesb\nprint(usesb.v())\n")
+        self.assertEqual(out, "1.0.0")
+
+
 class SpecifierTest(unittest.TestCase):
-    """Version selection, checked only through the public behavior: which installed version a
-    requirement or a versioned import actually loads. Nothing here touches plebe's internals.
-    """
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -499,7 +667,6 @@ class SpecifierTest(unittest.TestCase):
             self.p.lib("vlib", v, f"def vers():\n    return {v!r}\n")
 
     def resolve(self, spec):
-        """The version `vlib` resolves to when the project requires `vlib{spec}`."""
         self.p.file("requirements.txt", f"vlib{spec}\n")
         return self.p.run(
             "import plebe\nplebe.patch()\nimport vlib\nprint(vlib.vers())\n"
@@ -549,18 +716,12 @@ class SpecifierTest(unittest.TestCase):
             "3.0.0",
             "3.0.0.post1",
         )
-        self.assertEqual(self.picks(""), "3.0.0.post1")  # post beats final
-        self.assertEqual(
-            self.picks("<3.0.0.post1"), "3.0.0"
-        )  # final beats pre-releases
-        self.assertEqual(
-            self.picks("<3.0.0"), "3.0.0rc10"
-        )  # rc10 is newer than rc2
+        self.assertEqual(self.picks(""), "3.0.0.post1")
+        self.assertEqual(self.picks("<3.0.0.post1"), "3.0.0")
+        self.assertEqual(self.picks("<3.0.0"), "3.0.0rc10")
         self.assertEqual(self.picks("<3.0.0rc10"), "3.0.0rc2")
         self.assertEqual(self.picks("<3.0.0b1"), "3.0.0a1")
-        self.assertEqual(
-            self.picks("<3.0.0a1"), "3.0.0.dev1"
-        )  # dev sorts below a1
+        self.assertEqual(self.picks("<3.0.0a1"), "3.0.0.dev1")
         self.assertEqual(self.picks(">=3.0.0rc1,<3.0.0rc2"), "3.0.0rc1")
 
     def test_no_installed_version_satisfies(self):

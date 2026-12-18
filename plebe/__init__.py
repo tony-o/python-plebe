@@ -1,7 +1,7 @@
-import builtins
+import functools
 import os
-import re
 import sys
+import sysconfig
 from importlib.abc import MetaPathFinder
 from importlib.machinery import ModuleSpec, PathFinder
 from importlib.util import spec_from_file_location
@@ -14,7 +14,22 @@ import plebe.requirement as lreq
 SKIP = {"__pycache__", "bin", "pyproject.toml"}
 
 
+@functools.lru_cache(maxsize=None)
+def is_stdlib(name):
+    names = getattr(sys, "stdlib_module_names", None)
+    if names is not None:
+        return name in names
+    if name in sys.builtin_module_names:
+        return True
+    stdlib = sysconfig.get_paths()["stdlib"]
+    return os.path.exists(os.path.join(stdlib, name)) or os.path.exists(
+        os.path.join(stdlib, name + ".py")
+    )
+
+
 class Plebe(MetaPathFinder):
+    passthrough = frozenset()
+
     def find_spec(self, fullname, path, target=None):
         top, dot, _ = fullname.partition(".")
         name, _, ver = top.partition("__")
@@ -24,14 +39,20 @@ class Plebe(MetaPathFinder):
         if not versions:
             return None
 
-        # an installed version that matches exactly wins;
-        #   otherwise the name is a prefix ("1_4" is the newest 1.4.x)
+        if not ver and (is_stdlib(name) or name in self.passthrough):
+            return None
+
         want = ver.replace("_", ".")
+        if (
+            want
+            and want not in versions
+            and not lvers.VERSION_PREFIX.fullmatch(want)
+        ):
+            return None
         found = want if want in versions else self._pick(versions, want)
         if found is None:
             return None
 
-        # one name per installed version: every other spelling is an alias
         canonical = f"{name}__{found.replace('.', '_')}"
         if top != canonical:
             return ModuleSpec(
@@ -70,7 +91,6 @@ class Plebe(MetaPathFinder):
         return max(ok, key=lvers.sort_key) if ok else None
 
     def _resolve(self, dist, ver):
-        """Which versioned module name each import in this distribution gets."""
         data = self.vs[dist][ver]
         deps = {m: f"{m}__{ver.replace('.', '_')}" for m in data["modules"]}
         for dep in data["deps"]:
@@ -91,8 +111,6 @@ class Plebe(MetaPathFinder):
         if hasattr(self, "vs"):
             return
         self.vs = self._cache()
-        # import name -> version -> data, because a distribution's name
-        #   ("graphql-core") need not be the name it is imported as ("graphql")
         self.mods = {}
         for dist, versions in self.vs.items():
             for ver, data in versions.items():
@@ -103,12 +121,10 @@ class Plebe(MetaPathFinder):
                     }
 
     def _modules(self, root, dirname):
-        # legacy layout: the version directory is itself the package
         if (root / "__init__.py").is_file():
             return {
                 dirname: {"file": root / "__init__.py", "search": [str(root)]}
             }
-        # otherwise it is laid out like site-packages
         modules = {}
         for e in os.scandir(root):
             if e.name in SKIP or e.name.endswith((".dist-info", ".egg-info")):
@@ -133,10 +149,14 @@ class Plebe(MetaPathFinder):
             return {}
         ms = {}
         for m in os.scandir(mpath):
-            if not m.is_dir():
+            if not m.is_dir() or m.name.startswith("."):
                 continue
             for v in os.scandir(m.path):
-                if not v.is_dir():
+                if not v.is_dir() or v.name.startswith("."):
+                    continue
+                try:
+                    lvers.parse_version(v.name)
+                except ValueError:
                     continue
                 root = Path(os.path.abspath(v.path))
                 pyproject = root / "pyproject.toml"
